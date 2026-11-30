@@ -100,14 +100,15 @@ object YouTube {
         return url.takeIf { it.length == 11 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' } }
     }
 
-    /** The best audio-only stream: AAC in MP4 first (it can be tagged and plays everywhere), else Opus. */
+    /** The best audio-only stream: Opus (YouTube's best), else AAC in MP4. */
     fun audio(videoId: String): Audio {
         init()
         val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
         val streams = info.audioStreams.filter { it.isUrl && it.content.isNotEmpty() }
         // Original-language tracks over dubbed ones, when a video has several.
         val original = streams.filter { it.audioTrackType == null || it.audioTrackType?.name == "ORIGINAL" }.ifEmpty { streams }
-        val pick: AudioStream = original.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.averageBitrate }
+        val pick: AudioStream = original.filter { it.format == MediaFormat.WEBMA_OPUS }.maxByOrNull { it.averageBitrate }
+            ?: original.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.averageBitrate }
             ?: original.maxByOrNull { it.averageBitrate }
             ?: throw java.io.IOException("no audio stream for $videoId")
         val m4a = pick.format == MediaFormat.M4A

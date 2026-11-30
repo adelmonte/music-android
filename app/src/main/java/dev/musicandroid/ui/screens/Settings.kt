@@ -202,7 +202,7 @@ fun SettingsScreen(model: AppModel, bottom: PaddingValues) {
             val mb = downloads.values.sumOf { it.bytes } / (1 shl 20)
             Row("Saved songs", "${downloads.size} songs · $mb MB in Music/${s.downloadFolder}")
         }
-        item { Row("Folder", "Music/${s.downloadFolder}/Artist/[Year] Album/NN Title.m4a", onClick = { folder = true }) }
+        item { Row("Folder", "Music/${s.downloadFolder}/Artist/[Year] Album/NN Title.opus", onClick = { folder = true }) }
 
         item { Group("About") }
         item { Row("music-android ${BuildConfig.VERSION_NAME}", "A port of music-tui. Free software under the GPL-3.0.") }

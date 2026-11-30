@@ -32,7 +32,7 @@ import java.io.RandomAccessFile
 
 /**
  * Streamed songs are saved as they're first played, into the shared Music
- * folder: `Music/<folder>/Album Artist/[Year] Album/NN Title.m4a`, tagged.
+ * folder: `Music/<folder>/Album Artist/[Year] Album/NN Title.opus`, tagged.
  * Downloads run as WorkManager jobs, so they finish across skips, closing
  * the app and restarts; a cut-off download resumes where it stopped.
  */
@@ -177,15 +177,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         meta.writeText(stamp)
         Downloads.fetch(audio.url, partFile) { setProgressAsync(workDataOf("p" to it)) }
 
-        var bytes = partFile.readBytes()
-        if (audio.ext == "m4a") {
-            val cover = t.art.takeIf { it.startsWith("http") }?.let { runCatching { Http.bytes(it) }.getOrNull() }
-            bytes = runCatching {
-                Mp4Tags.write(bytes, Mp4Tags.Tags(t.title, t.artist, t.albumArtist, t.album, t.year, t.trackNo, t.discNo, cover))
-            }.getOrDefault(bytes)
+        val cover = t.art.takeIf { it.startsWith("http") }?.let { runCatching { Http.bytes(it) }.getOrNull() }
+        val tags = Mp4Tags.Tags(t.title, t.artist, t.albumArtist, t.album, t.year, t.trackNo, t.discNo, cover)
+        // Opus comes out of its WebM as a tagged .opus file; AAC is tagged in place.
+        var ext = audio.ext
+        var mime = audio.mime
+        val bytes = if (ext == "webm") {
+            runCatching { OggOpus.fromWebm(partFile, tags) }.onSuccess { ext = "opus"; mime = "audio/ogg" }.getOrElse { partFile.readBytes() }
+        } else {
+            partFile.readBytes().let { b -> runCatching { Mp4Tags.write(b, tags) }.getOrDefault(b) }
         }
         val settings = Store.settings.value
-        val (folder, name) = Downloads.layout(t, audio.ext)
+        val (folder, name) = Downloads.layout(t, ext)
         val relative = "Music/${settings.downloadFolder.trim('/').ifEmpty { "music-android" }}/$folder"
         val resolver = applicationContext.contentResolver
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -196,7 +199,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(collection, c.getLong(0)) else null }
         val uri = existing ?: resolver.insert(collection, ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, name)
-            put(MediaStore.Audio.Media.MIME_TYPE, audio.mime)
+            put(MediaStore.Audio.Media.MIME_TYPE, mime)
             put(MediaStore.Audio.Media.RELATIVE_PATH, relative)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }) ?: throw IOException("couldn't create $relative/$name")
