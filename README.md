@@ -1,7 +1,6 @@
 # music-android
 
 > The Android companion to **[music-tui](https://github.com/adelmonte/music-tui)**, the terminal music player.
-> On Kodi: **[music-kodi](https://github.com/adelmonte/music-kodi)**.
 
 Your music, Spotify playlists, internet radio and podcasts in one app with a
 bottom navigation bar, built with Material 3 Expressive.
@@ -33,8 +32,7 @@ and open it on the phone (Android 10 or newer), or install it over USB:
 
 ## Sync
 
-Pause on the phone and [music-tui](https://github.com/adelmonte/music-tui) or
-[music-kodi](https://github.com/adelmonte/music-kodi) opens at the same song and
+Pause on the phone and [music-tui](https://github.com/adelmonte/music-tui) opens at the same song and
 position, and the other way round. It goes through a `music-tui serve` server
 you run yourself (see [Sync in music-tui's
 README](https://github.com/adelmonte/music-tui#sync)). Enter its address and your
