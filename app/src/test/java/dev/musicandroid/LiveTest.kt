@@ -7,6 +7,7 @@ import dev.musicandroid.media.Downloads
 import dev.musicandroid.media.Mp4Tags
 import dev.musicandroid.net.Deezer
 import dev.musicandroid.net.Http
+import dev.musicandroid.net.InnerTube
 import dev.musicandroid.net.Matcher
 import dev.musicandroid.net.Podcasts
 import dev.musicandroid.net.RadioBrowser
@@ -20,7 +21,54 @@ import java.io.File
 /** Against the real services: `LIVE=1 ./gradlew testDebugUnitTest --tests '*LiveTest*'`. */
 class LiveTest {
     @Before
-    fun live() = Assume.assumeTrue(System.getenv("LIVE") != null)
+    fun live() {
+        Assume.assumeTrue(System.getenv("LIVE") != null)
+        // QuickJS on a thread with a big stack, as yt-innertube runs it; the app uses WebView's V8.
+        InnerTube.engine = { script ->
+            var out: Result<String>? = null
+            val t = Thread(null, {
+                out = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        val js = com.dokar.quickjs.QuickJs.create(kotlinx.coroutines.Dispatchers.Default)
+                        js.maxStackSize = 16L shl 20
+                        try { js.evaluate<String>(script) } finally { js.close() }
+                    }
+                }
+            }, "quickjs", 256L shl 20)
+            t.start(); t.join()
+            out!!.getOrThrow()
+        }
+        val ejs = File("src/main/assets/ejs")
+        InnerTube.scripts = { File(ejs, "yt.solver.lib.min.js").readText() to File(ejs, "yt.solver.core.js").readText() }
+        InnerTube.cacheDir = File(System.getenv("SCRATCH") ?: "/tmp", "yt-innertube")
+    }
+
+    @Test
+    fun innertube() {
+        val songs = timed("music search") { InnerTube.musicSearch("daft punk one more time") }
+        println("songs: ${songs.take(3)}")
+        val videos = timed("video search") { InnerTube.search("daft punk one more time audio") }
+        println("videos: ${videos.take(3)}")
+        val radio = timed("radio") { InnerTube.radio(songs.first().id) }
+        println("radio ${radio.size}: ${radio.take(4).map { it.artists.joinToString() + " - " + it.title + " [" + it.album + "]" }}")
+        val p = timed("player (TV)") { InnerTube.player(songs.first().id) }
+        println("player ${p.client} ${p.title} by ${p.author}, ${p.duration}s, ${p.streams.size} streams; best audio ${p.bestAudio()?.let { it.codec + " " + it.bitrate + " " + it.size }}")
+        val again = timed("player again (cached solve)") { InnerTube.player(videos.first().id) }
+        println("again ${again.client} ${again.bestAudio()?.codec}")
+        val a = timed("audio") { YouTube.audio(songs.first().id) }
+        val head = Http.client.newCall(okhttp3.Request.Builder().url(a.url).header("User-Agent", a.userAgent).header("Range", "bytes=0-99").build()).execute().use { it.code to it.body.bytes().size }
+        println("audio ${a.mime} ${a.bitrate} kbps ${a.size} bytes, first range: $head")
+    }
+
+    @Test
+    fun visionOs() {
+        val m = InnerTube::class.java.getDeclaredMethod("vision", String::class.java).apply { isAccessible = true }
+        val p = m.invoke(InnerTube, "FGBhQbmPwH8") as InnerTube.Player
+        val media = InnerTube.hlsAudio(p.hls!!, p.userAgent)
+        println("hls audio playlist: $media")
+        val body = Http.client.newCall(okhttp3.Request.Builder().url(media).header("User-Agent", p.userAgent).build()).execute().use { it.body.string() }
+        println(body.lines().take(14).joinToString("\n"))
+    }
 
     private fun <T> timed(label: String, f: () -> T): T {
         val t = System.currentTimeMillis()
@@ -82,15 +130,19 @@ class LiveTest {
         val enriched = timed("enrich") { Downloads.enrich(t) }
         println("video $video, enriched: ${enriched.albumArtist} / ${enriched.album} / ${enriched.year} / #${enriched.trackNo} disc ${enriched.discNo} art ${enriched.art.take(40)}")
         val audio = YouTube.audio(video)
+        println("audio ${audio.mime} ${audio.size}")
         val dir = File(System.getenv("SCRATCH") ?: "/tmp").apply { mkdirs() }
         val part = File(dir, "one-more-time.part").apply { delete() }
         // Fetch half, as if cut off, then resume.
-        runCatching { Downloads.fetch(audio.url, part) { if (it > 0.4f) throw InterruptedException("cut") } }
+        runCatching { Downloads.fetch(audio.url, part, audio.userAgent) { if (it > 0.4f) throw InterruptedException("cut") } }
         val cut = part.length()
-        timed("download") { Downloads.fetch(audio.url, part) {} }
-        println("resumed from $cut to ${part.length()} bytes (${audio.mime} ${audio.bitrate} kbps)")
+        timed("download") { Downloads.fetch(audio.url, part, audio.userAgent) {} }
+        println("resumed from $cut to ${part.length()} bytes of ${audio.size} (${audio.mime} ${audio.bitrate} kbps)")
         val cover = Http.bytes(enriched.art)
-        val tagged = Mp4Tags.write(part.readBytes(), Mp4Tags.Tags(enriched.title, enriched.artist, enriched.albumArtist, enriched.album, enriched.year, enriched.trackNo, enriched.discNo, cover))
+        val tags = Mp4Tags.Tags(enriched.title, enriched.artist, enriched.albumArtist, enriched.album, enriched.year, enriched.trackNo, enriched.discNo, cover)
+        // Opus is rewrapped by Android's MediaExtractor, which only runs on a phone.
+        if (audio.ext == "webm") return println("Opus in WebM: ${part.absolutePath}")
+        val tagged = Mp4Tags.write(part.readBytes(), tags)
         val out = File(dir, "one-more-time.m4a")
         out.writeBytes(tagged)
         println("tagged: ${out.absolutePath} ${tagged.size} bytes")

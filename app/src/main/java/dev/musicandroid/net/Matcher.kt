@@ -87,9 +87,9 @@ object Matcher {
         return out.toString().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
-    /** Artist and song from a YouTube pick: "Artist - Song" from label uploads, the channel for an artist's own. */
+    /** Artist and song from a YouTube pick: "Artist - Song" from label uploads, the channel for an artist's own (songs with an album). */
     fun splitTitle(c: YouTube.Candidate): Pair<String, String> {
-        val topic = c.channel.endsWith(" - Topic")
+        val topic = c.album.isNotEmpty() || c.channel.endsWith(" - Topic")
         val channel = c.channel.removeSuffix(" - Topic").trim()
         val title = stripNoise(c.title)
         val quoted = title.split('"').map { it.trim() }
@@ -108,6 +108,7 @@ object Matcher {
             artist = a,
             albumArtist = a,
             durationMs = (c.durationSecs ?: 0) * 1000,
+            album = c.album,
             art = c.thumbnail,
         )
         Store.remember(listOf(track))

@@ -65,13 +65,6 @@ class PlaybackService : MediaLibraryService() {
         /** Why the current song couldn't play, for the UI. */
         val error = MutableStateFlow<String?>(null)
 
-        private const val SCHEME = "music"
-
-        /** Stream URLs by key, until they expire. */
-        private val resolved = ConcurrentHashMap<String, YouTube.Audio>()
-
-        fun forget(key: String) { resolved.remove(key) }
-
         fun item(t: Track): MediaItem {
             val meta = MediaMetadata.Builder()
                 .setTitle(t.title)
@@ -92,7 +85,7 @@ class PlaybackService : MediaLibraryService() {
                 .build()
             val b = MediaItem.Builder().setMediaId(t.key).setMediaMetadata(meta)
             when (t.kind) {
-                Kind.Song -> b.setUri(Uri.Builder().scheme(SCHEME).authority("song").appendPath(t.key).build())
+                Kind.Song -> b.setUri(SongDataSource.uri(t.key))
                 else -> b.setUri(t.uri)
             }
             if (t.kind == Kind.Station && (t.uri.contains(".m3u8") || t.uri.contains("/hls/"))) b.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -111,31 +104,33 @@ class PlaybackService : MediaLibraryService() {
     }
 
 
-    /** `music://song/<key>`: the downloaded file, else the YouTube stream (found and remembered on first play). */
-    private fun resolve(spec: DataSpec): DataSpec {
-        if (spec.uri.scheme != SCHEME) return spec
-        val key = spec.uri.lastPathSegment ?: throw IOException("bad song")
-        Downloads.file(this, key)?.let { return spec.withUri(Uri.parse(it.uri)) }
-        resolved[key]?.takeIf { it.expiresAt > System.currentTimeMillis() + 60_000 }?.let { return spec.withUri(Uri.parse(it.url)) }
-        val t = Store.known[key] ?: throw IOException("unknown song")
-        val video = Matcher.videoFor(t) ?: throw IOException("Couldn't find “${t.title}” on YouTube")
-        val audio = runCatching { YouTube.audio(video) }.getOrElse {
-            // That upload is gone or blocked: try the next match.
-            Matcher.reject(t)
-            val next = Matcher.videoFor(t) ?: throw IOException("No playable match for “${t.title}”")
-            YouTube.audio(next)
+    /** The YouTube video a song plays from, if it's known without a search. */
+    private fun knownVideo(t: Track): String? =
+        if (t.key.startsWith("yt:")) t.key.removePrefix("yt:") else Store.match(t.key).source
+
+    /**
+     * Get the next song's stream ready while this one plays: YouTube holds a
+     * stream back for up to 30 s after it's first asked for.
+     */
+    private fun prefetchNext() {
+        val i = player.nextMediaItemIndex
+        if (i == C.INDEX_UNSET) return
+        val t = track(player.getMediaItemAt(i))
+        if (t.kind != Kind.Song || !t.streamed) return
+        scope.launch(Dispatchers.IO) {
+            if (Downloads.file(this@PlaybackService, t.key) != null) return@launch
+            Matcher.videoFor(t)?.let(YouTube::prefetch)
         }
-        resolved[key] = audio
-        return spec.withUri(Uri.parse(audio.url))
     }
+
+    /** The song whose stream was looked up again after an error, so a second error moves on. */
+    private var retried: String? = null
 
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
-        val http = OkHttpDataSource.Factory(Http.client).setUserAgent(Http.USER_AGENT)
-        val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { resolve(it) }
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(data))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(SongDataSource.Factory(this)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -179,6 +174,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
             liveTitle.value = null
             error.value = null
+            retried = null
             val t = item?.let(::track) ?: return
             applySpeed()
             when (t.kind) {
@@ -192,7 +188,12 @@ class PlaybackService : MediaLibraryService() {
                 else -> {}
             }
             keepGoing()
+            prefetchNext()
             save()
+        }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) prefetchNext()
         }
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
@@ -217,9 +218,15 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayerError(e: PlaybackException) {
             val t = current()
+            // A stream URL can expire or be cut off mid-song: look it up again once, then move on.
+            if (t != null && t.kind == Kind.Song && t.streamed && retried != t.key) {
+                retried = t.key
+                knownVideo(t)?.let(YouTube::forget)
+                player.prepare()
+                player.play()
+                return
+            }
             error.value = (e.cause?.message ?: e.message ?: "Playback failed").let { if (t != null) "${t.title}: $it" else it }
-            // A stream URL can expire mid-session: forget it and move on.
-            t?.let { resolved.remove(it.key) }
             if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play() }
         }
     }

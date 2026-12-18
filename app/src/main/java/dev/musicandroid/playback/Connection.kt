@@ -130,7 +130,6 @@ class Connection(context: Context) {
 
     /** Load a song's queue entry again (after a new match), from the start if it's playing. */
     fun reload(key: String) = withController { c ->
-        PlaybackService.forget(key)
         val i = (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).mediaId == key } ?: return@withController
         val t = Store.known[key] ?: return@withController
         val wasCurrent = i == c.currentMediaItemIndex

@@ -73,9 +73,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val liked = playlists.value.firstOrNull { it.id == Playlist.LIKED }?.tracks.orEmpty().filter { it.kind == Kind.Song || it.kind == Kind.Local }
             val likedSet = liked.mapTo(HashSet()) { it.sameSong }
             val topArtists = liked.groupingBy { it.mainArtist }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter { it.isNotBlank() }
+            val seeds = dailySeeds(liked)
             val sections = ConcurrentHashMap<String, Section>()
             fun publish() {
-                val order = listOf("For you") + liked.takeLast(3).reversed().map { "Because you liked ${it.title}" } +
+                val order = listOf("For you") + seeds.map { "Because you liked ${it.title}" } +
                     listOf("New releases for you", "Top albums", "Popular artists", "Top songs", "Popular playlists")
                 home.value = order.mapNotNull { sections[it] }
             }
@@ -86,15 +87,54 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 jobs += async { io { Deezer.forYou(topArtists.take(5), likedSet) }?.let { sections[it.title] = it; publish() } }
                 jobs += async { io { Deezer.newReleases(topArtists.take(15)) }?.let { sections[it.title] = it; publish() } }
             }
-            for (t in liked.takeLast(3).reversed()) jobs += async {
-                io { runCatching { Deezer.radio(t, 30) }.getOrNull() }?.let { r ->
+            for (t in seeds) jobs += async {
+                io { runCatching { Deezer.radio(t, 60) }.getOrNull() }?.let { r ->
                     val title = "Because you liked ${t.title}"
-                    sections[title] = Section(title, r.items.filter { (it as? Item.Song)?.track?.sameSong !in likedSet })
+                    // A different 30 of the radio, in a different order, each day.
+                    val items = r.items.filter { (it as? Item.Song)?.track?.sameSong !in likedSet }.toMutableList()
+                    shuffle(items, daySeed(t.key))
+                    sections[title] = Section(title, items.take(30))
                     publish()
                 }
             }
             jobs.awaitAll()
             homeLoading.value = false
+        }
+    }
+
+    /**
+     * Three liked songs to build radios from, the same all day and different
+     * tomorrow: two from the latest likes and one from older ones, one per
+     * artist (as music-tui picks them).
+     */
+    private fun dailySeeds(liked: List<Track>): List<Track> {
+        val artists = HashSet<String>()
+        val byArtist = liked.asReversed().filter { artists.add(it.mainArtist.lowercase()) }
+        val recent = byArtist.take(12).toMutableList()
+        val older = byArtist.drop(12).toMutableList()
+        shuffle(recent, daySeed("recent"))
+        shuffle(older, daySeed("older"))
+        val seeds = recent.take(2).toMutableList()
+        seeds += older.take(3 - seeds.size)
+        seeds += recent.drop(2).take(3 - seeds.size)
+        return seeds
+    }
+
+    /** Changes once a day: what the personal radios vary by. */
+    private fun daySeed(salt: String): ULong {
+        val day = (System.currentTimeMillis() / 86_400_000L).toULong()
+        return salt.toByteArray().fold(day xor 0xcbf29ce484222325uL) { h, b -> (h xor b.toUByte().toULong()) * 0x100000001b3uL }
+    }
+
+    /** Fisher-Yates over an xorshift sequence from [seed]. */
+    private fun <T> shuffle(v: MutableList<T>, seed: ULong) {
+        var x = (seed * 0x9e3779b97f4a7c15uL) or 1uL
+        for (i in v.indices.reversed()) {
+            if (i == 0) break
+            x = x xor (x shl 13)
+            x = x xor (x shr 7)
+            x = x xor (x shl 17)
+            java.util.Collections.swap(v, i, (x % (i.toULong() + 1uL)).toInt())
         }
     }
 

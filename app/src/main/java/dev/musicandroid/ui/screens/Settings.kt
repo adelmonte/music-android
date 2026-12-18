@@ -207,7 +207,7 @@ fun SettingsScreen(model: AppModel, bottom: PaddingValues) {
         item { Group("About") }
         item { Row("music-android ${BuildConfig.VERSION_NAME}", "A port of music-tui. Free software under the GPL-3.0.") }
         item { Row("Icon", "From Phonograph by Karim Abou Zeid (GPL-3.0)") }
-        item { Row("Made with", "NewPipeExtractor (YouTube), Deezer's API, Radio Browser, Apple Podcasts, Media3, Material 3") }
+        item { Row("Made with", "YouTube's InnerTube API with yt-dlp's EJS solver, Deezer's API, Radio Browser, Apple Podcasts, Media3, Material 3") }
         item { HorizontalDivider(Modifier.padding(vertical = 16.dp)); Spacer(Modifier.height(16.dp)) }
     }
 }

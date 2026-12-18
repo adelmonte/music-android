@@ -111,28 +111,53 @@ object Downloads {
         return out
     }
 
-    /** Fetch [url] into [dest] in 1 MB ranges (YouTube throttles open-ended requests), continuing a partial file. */
-    fun fetch(url: String, dest: File, progress: (Float) -> Unit) {
+    /**
+     * Fetch [url] into [dest] in 10 MB ranges with [userAgent] (googlevideo
+     * throttles one long request and wants the asking client's User-Agent),
+     * continuing a partial file.
+     */
+    fun fetch(url: String, dest: File, userAgent: String = Http.USER_AGENT, progress: (Float) -> Unit) {
         var total = -1L
+        val buf = ByteArray(256 shl 10)
+        var fails = 0
         RandomAccessFile(dest, "rw").use { out ->
             var at = out.length()
             out.seek(at)
             while (total < 0 || at < total) {
-                val end = at + (1 shl 20) - 1
-                val req = Request.Builder().url(url).header("Range", "bytes=$at-$end").build()
-                Http.client.newCall(req).execute().use { resp ->
-                    if (resp.code == 416 && total < 0) { total = at; return@use }
-                    if (resp.code != 206 && resp.code != 200) throw IOException("HTTP ${resp.code}")
-                    total = resp.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: resp.body.contentLength().also {
+                val end = at + (10L shl 20) - 1
+                val req = Request.Builder().url(url).header("User-Agent", userAgent).header("Range", "bytes=$at-$end").build()
+                val got = try {
+                    Http.client.newCall(req).execute().use { resp ->
+                        if (resp.code == 416 && at > 0) { total = at; return@use 0L }
+                        if (resp.code != 206 && resp.code != 200) throw IOException("HTTP ${resp.code}")
                         if (resp.code == 200) { out.setLength(0); out.seek(0); at = 0 }
+                        total = resp.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                            ?: if (resp.code == 200) resp.body.contentLength() else -1L
+                        var n = 0L
+                        resp.body.byteStream().use { input ->
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r < 0) break
+                                out.write(buf, 0, r)
+                                n += r
+                                at += r
+                                if (total > 0) progress(at.toFloat() / total)
+                            }
+                        }
+                        // Without a known size, a short range is the end.
+                        if (total < 0 && at <= end) total = at
+                        n
                     }
-                    val bytes = resp.body.bytes()
-                    out.write(bytes)
-                    at += bytes.size
-                    if (resp.code == 200) total = at
-                    if (bytes.isEmpty()) throw IOException("empty response")
+                } catch (e: IOException) {
+                    if (e.message?.startsWith("HTTP 4") == true || ++fails > 5) throw e
+                    Thread.sleep(fails * 1000L)
+                    continue
                 }
-                if (total > 0) progress(at.toFloat() / total)
+                if (got == 0L && total != at) {
+                    if (++fails > 5) throw IOException("the download keeps breaking off")
+                    continue
+                }
+                fails = 0
             }
         }
     }
@@ -171,11 +196,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         }
         audio ?: throw IOException("no YouTube match for ${base.title}")
+        // VISIONOS's HLS is MPEG-TS, which can't be saved as a tagged file without remuxing: it only streams.
+        if (audio.hls) throw IOException("${base.title} has no direct stream to save")
         // A partial file only continues the same stream.
         val stamp = "$video.${audio.ext}"
         if (meta.exists() && meta.readText() != stamp) partFile.delete()
         meta.writeText(stamp)
-        Downloads.fetch(audio.url, partFile) { setProgressAsync(workDataOf("p" to it)) }
+        try {
+            Downloads.fetch(audio.url, partFile, audio.userAgent) { setProgressAsync(workDataOf("p" to it)) }
+        } catch (e: IOException) {
+            // The link may have expired: the retry looks the video up again.
+            YouTube.forget(video!!)
+            throw e
+        }
 
         val cover = t.art.takeIf { it.startsWith("http") }?.let { runCatching { Http.bytes(it) }.getOrNull() }
         val tags = Mp4Tags.Tags(t.title, t.artist, t.albumArtist, t.album, t.year, t.trackNo, t.discNo, cover)
