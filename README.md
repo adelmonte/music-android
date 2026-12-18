@@ -55,8 +55,8 @@ subscriptions, the queue) is JSON in the app's private storage.
 [music-tui](https://github.com/adelmonte/music-tui) relies on yt-dlp and ffmpeg. Here:
 
 - YouTube is reached through InnerTube, YouTube's own JSON API, in place of
-  yt-dlp: a Kotlin port of [yt-innertube](https://github.com/adelmonte/yt-innertube),
-  the library music-tui uses. Audio comes from the TV client (Opus), whose
+  yt-dlp: a Kotlin port of yt-innertube, the library music-tui and
+  media-center use (the port and the solver live in this repo). Audio comes from the TV client (Opus), whose
   stream links are unlocked by yt-dlp's [EJS](https://github.com/yt-dlp/ejs)
   solver running in Android's JavaScript sandbox (WebView's V8, in its own
   process); the VISIONOS client's HLS (AAC) is the fallback. YouTube holds a
